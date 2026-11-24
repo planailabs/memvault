@@ -8,6 +8,43 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ARTIFACT_DIR="$SCRIPT_DIR/artifacts"
 
+# ── Progress reporting ──────────────────────────────────────────────────
+# Each step below compiles ~1250 crates for a separate target and can go quiet
+# for 20+ minutes inside one link-heavy derivation (job 9048 showed a
+# 1505 s gap between trace lines, with two more gaps above 1200 s). GitLab
+# drops a running job whose runner reports no progress for ~30 min
+# (`no_updates_running`), so slow steps run in the background while a
+# heartbeat keeps the trace advancing; a genuine hang then shows up as a
+# growing elapsed time instead of a silently dropped job. Same contract as
+# prebuild.sh's run_logged.
+HEARTBEAT_SECONDS=${HEARTBEAT_SECONDS:-60}
+
+log() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*"; }
+
+run_logged() {
+  local label=$1
+  shift
+  local started=$SECONDS status=0 pid hb
+  log "start: ${label}"
+  "$@" &
+  pid=$!
+  (
+    while sleep "$HEARTBEAT_SECONDS"; do
+      kill -0 "$pid" 2>/dev/null || break
+      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] running: ${label} ($((SECONDS - started))s elapsed)"
+    done
+  ) &
+  hb=$!
+  wait "$pid" || status=$?
+  kill "$hb" 2>/dev/null || true
+  wait "$hb" 2>/dev/null || true
+  if [ "$status" -ne 0 ]; then
+    log "failed: ${label} (status ${status}, $((SECONDS - started))s)"
+    return "$status"
+  fi
+  log "done: ${label} ($((SECONDS - started))s)"
+}
+
 # ── Tailwind CSS ────────────────────────────────────────────────────────
 (cd "$SCRIPT_DIR/crates/memvault-web" && npm run tailwind:build)
 
@@ -104,13 +141,15 @@ OLD_HARDENING_DISABLE="${hardeningDisable-}"
 export hardeningDisable="${hardeningDisable:-} fortify"
 export CFLAGS_x86_64_unknown_linux_musl="${CFLAGS_x86_64_unknown_linux_musl:-} -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"
 
-dx build --package memctl --release --embed \
+run_logged "dx build memctl [x86_64-unknown-linux-musl]" \
+  dx build --package memctl --release --embed \
   @client --platform web --no-default-features --features web \
   @server --platform server --features embed --target x86_64-unknown-linux-musl
 
 # memvault-mcp shares the musl fortify/libdl workarounds above, so build it
 # while that environment is still in effect.
-cargo build --release --package memvault-mcp --target x86_64-unknown-linux-musl
+run_logged "cargo build memvault-mcp [x86_64-unknown-linux-musl]" \
+  cargo build --release --package memvault-mcp --target x86_64-unknown-linux-musl
 stage_binary x86_64-unknown-linux-musl \
   "${CARGO_TARGET_DIR:-$SCRIPT_DIR/target}/x86_64-unknown-linux-musl/release/memvault-mcp" memvault-mcp
 
@@ -165,13 +204,15 @@ SHIM
 chmod +x "$CARGO_SHIM/cargo"
 export PATH="$CARGO_SHIM:$PATH"
 
-dx build --package memctl --release --embed \
+run_logged "dx build memctl [aarch64-apple-darwin]" \
+  dx build --package memctl --release --embed \
   @client --platform web --no-default-features --features web \
   @server --platform server --features embed --target aarch64-apple-darwin
 
 stage_memctl_binary aarch64-apple-darwin
 
-cargo zigbuild --release --package memvault-mcp --target aarch64-apple-darwin
+run_logged "cargo zigbuild memvault-mcp [aarch64-apple-darwin]" \
+  cargo zigbuild --release --package memvault-mcp --target aarch64-apple-darwin
 stage_binary aarch64-apple-darwin \
   "${CARGO_TARGET_DIR:-$SCRIPT_DIR/target}/aarch64-apple-darwin/release/memvault-mcp" memvault-mcp
 
@@ -195,13 +236,15 @@ zig dlltool -m i386:x86-64 \
   -l "$WIN_SYNCH_DIR/libsynchronization.a"
 export RUSTFLAGS="${RUSTFLAGS:-} -L $WIN_SYNCH_DIR"
 
-dx build --package memctl --release --embed \
+run_logged "dx build memctl [x86_64-pc-windows-gnu]" \
+  dx build --package memctl --release --embed \
   @client --platform web --no-default-features --features web \
   @server --platform server --features embed --target x86_64-pc-windows-gnu
 
 stage_memctl_binary x86_64-pc-windows-gnu
 
-cargo zigbuild --release --package memvault-mcp --target x86_64-pc-windows-gnu
+run_logged "cargo zigbuild memvault-mcp [x86_64-pc-windows-gnu]" \
+  cargo zigbuild --release --package memvault-mcp --target x86_64-pc-windows-gnu
 stage_binary x86_64-pc-windows-gnu \
   "${CARGO_TARGET_DIR:-$SCRIPT_DIR/target}/x86_64-pc-windows-gnu/release/memvault-mcp.exe" memvault-mcp.exe
 
