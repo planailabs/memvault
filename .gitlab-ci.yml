@@ -55,7 +55,17 @@ artifact:memctl:
     paths:
       - artifacts/
     expire_in: 1 month
-  timeout: 3h
+  # Three sequential cross-target dx builds (musl, aarch64-darwin,
+  # x86_64-pc-windows-gnu) plus two memvault-mcp builds. A warm run takes ~2h
+  # (pipeline 2925 job 7269: 7188s, pipeline 2904 job 7217: 6726s), but every
+  # scheduled `nix flake update` that bumps rust-overlay/Toolchain invalidates
+  # the cached objects for all three targets, and a cold run does not fit in
+  # 3h: job 9048 (pipeline 3633) was killed by the cap at 11103s
+  # (`job_token_expired`) after 89 min on the musl server leg, 51 min on the
+  # musl memvault-mcp build and 17 min on the darwin leg, still compiling the
+  # Windows server at 590/1259. Job 7492 (pipeline 3040) died the same way.
+  # Headroom, not a speed fix: the other jobs keep their 3h budget.
+  timeout: 4h30m
 
 deploy:
   stage: deploy
