@@ -26,7 +26,18 @@ build:
     - nix-image
   script:
     - bash prebuild.sh
-  timeout: 3h
+  # prebuild.sh builds the devShell, the CI image and six packages, uploading
+  # each to xzar. A warm run takes ~70-110 min (job 7267: 4518 s; job 9076:
+  # 5200 s), but the scheduled nightly `nix flake update` regularly bumps
+  # rust-overlay's Toolchain, invalidating the cached cargo objects: job 9367
+  # (pipeline 3789) rebuilt dioxus-cli-0.7.10 for 53 min, spent 68 min on the
+  # devShell and 20 min uploading it, then was killed by the 3h cap at 11103 s
+  # (`job_token_expired`) while still compiling memvault-mcp with
+  # dioxus-cli-patched and docker-memctl left. Job 7364 (pipeline 2985) died
+  # the same way. Headroom, not a speed fix: give build the same 4h30m budget
+  # as artifact:memctl, which has the same cold-toolchain trigger; test and
+  # deploy keep their 3h budget.
+  timeout: 4h30m
   resource_group: build-cache
 
 test:
